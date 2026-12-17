@@ -1860,21 +1860,155 @@ function buySupply(itemId) {
 }
 
 // --- SADECE GECE SIZMALARI & SADECE GÜNDÜZ UZUN ARALIKLI HAVA SALDIRILARI ---
+// --- KADEMELİ TEHDİT SİSTEMİ ---
+// Her dalgada kademeli olarak daha agresifleşen ve uzun vadede zorlaşan saldırı yapısı:
+// - Etraftaki dağlardan uçaksavar ateşi (AA)
+// - Orta ve yakın mesafede siper alan hafif tüfekli düşmanlar (cover)
+// - Sızma girişimi deneyen düşmanlar (inf)
+function buildWavePlan(n) {
+    // Uzun vadede kademeli artış (tavan değerler genişletildi, agresiflik dalgaya bağlı)
+    const shooters = Math.min(12, 2 + Math.floor(n * 0.65));          // Orta/yakın siperli hafif tüfekli atıcılar
+    const infil    = Math.min(14, 1 + Math.floor(n * 0.45));          // Sızma girişimi deneyen düşmanlar
+    const nests    = n >= 1 ? Math.min(5, 1 + Math.floor((n - 1) / 3)) : 0; // Etraftaki dağlardan uçaksavar
+    const plan = [];
+    for (let k = 0; k < nests; k++) plan.push('aa');
+    for (let k = 0; k < shooters; k++) plan.push('cover');
+    for (let k = 0; k < infil; k++) plan.push('inf');
+    return { plan, shooters, nests, infil };
+}
+
 function triggerAIInfiltration() {
     gameState.waveActive = true;
     gameState.activeAttackMode = 'night_infiltration';
     gameState.hourlyAttackCount++;
     gameState.totalInfiltrationAttempts++;
-    const isEarly = gameState.wave <= 3;
-    gameState.enemiesToSpawn = isEarly ? (3 + gameState.wave) : (6 + gameState.wave * 2);
+    const wp = buildWavePlan(gameState.wave);
+    gameState.wavePlan = wp.plan;
+    gameState.enemiesToSpawn = wp.plan.length;
     gameState.spawnTimer = 0.5;
+    gameState.grenadeWarned = false;
     showToast(
-        isEarly
-            ? `🌙 GECE SIZMA İSTİHBARATI: Karanlıktan faydalanan ${gameState.enemiesToSpawn} terörist sızma girişiminde!`
-            : `🚨 GECE ALARMI! Sızma Dalgası #${gameState.wave} dere yatağı ve meskun mahalden ilerliyor!`,
+        `🌙 GECE ALARMI #${gameState.wave}: ${wp.nests} dağ uçaksavarı, ${wp.shooters} siperli tüfekli ve ${wp.infil} sızmacı üsse saldırıyor!`,
         'danger'
     );
     updateHUD();
+}
+
+function triggerDaytimeAirRaid() {
+    gameState.waveActive = true;
+    gameState.activeAttackMode = 'day_air_raid';
+    gameState.hourlyAttackCount++;
+    gameState.airRaidsTotal++;
+    const count = 2 + Math.min(4, Math.floor(gameState.wave / 2));
+    gameState.enemiesToSpawn = count;
+    gameState.spawnTimer = 0.6;
+    showToast(`☀️ HAVA SALDIRISI ALARMI! Gündüz görüşünde ${count} düşman İHA/helikopter unsuru üsse yaklaşıyor!`, 'danger');
+    updateHUD();
+}
+
+function pickCoverSpot() {
+    const used = enemies.filter(x => x.role === 'cover');
+    const armed = bunkers.filter(b => b.weapon && b.hp > 0), pool = armed.length ? armed : bunkers;
+    for (let tries = 0; tries < 45; tries++) {
+        const b = pool[Math.floor(Math.random() * pool.length)];
+        const out = Math.atan2(b.wy, b.wx) + (Math.random() - 0.5) * 0.95;
+        // Orta ve yakın mesafe siper aralığı
+        const d = 70 + Math.random() * 95;
+        const wx = b.wx + Math.cos(out) * d, wy = b.wy + Math.sin(out) * d;
+        if (used.every(u => Math.hypot(u.wx - wx, u.wy - wy) > 40)) return { wx, wy };
+    }
+    const a = Math.random() * Math.PI * 2;
+    return { wx: Math.cos(a) * 310, wy: Math.sin(a) * 310 };
+}
+
+function spawnCoverShooter() {
+    const sp = pickCoverSpot(), ew = effWave();
+    // Her dalgada kademeli artan dayanıklılık
+    const hp = Math.round(48 + ew * 7.5);
+    enemies.push({
+        id: Math.random(), role: 'cover', wx: sp.wx, wy: sp.wy, wz: 0, isAir: false,
+        isCreekInfiltrator: false, isVillageInfiltrator: false, creekWaypointIdx: -1,
+        hp, maxHp: hp, speed: 0, reward: 28,
+        fireCd: Math.max(0.8, 2.2 - ew * 0.08) + Math.random() * 1.2,
+        ttl: 240, flash: 0
+    });
+}
+
+function spawnMountainAA() {
+    if (enemies.filter(x => x.role === 'aa').length >= 5) return;
+    const cand = mountains.filter(m => { const d = Math.hypot(m.wx, m.wy); return d > 650 && d < 1300; });
+    const pool = cand.length ? cand : mountains;
+    let m = pool[Math.floor(Math.random() * pool.length)];
+    for (let tries = 0; tries < 20; tries++) {
+        const c = pool[Math.floor(Math.random() * pool.length)];
+        if (!enemies.some(x => x.role === 'aa' && Math.hypot(x.wx - c.wx * 0.96, x.wy - c.wy * 0.96) < 240)) { m = c; break; }
+    }
+    const ew = effWave(), hp = Math.round(125 + ew * 12);
+    const e = {
+        id: Math.random(), role: 'aa', wx: m.wx * 0.96, wy: m.wy * 0.96, wz: 22, isAir: false,
+        isCreekInfiltrator: false, isVillageInfiltrator: false, creekWaypointIdx: -1,
+        hp, maxHp: hp, speed: 0, reward: 60,
+        fireCd: 1.2, ttl: 110 + Math.random() * 35, burstT: 0, flash: 0
+    };
+    enemies.push(e);
+    mortarHotspots.push({
+        id: ++hotspotSeq, campId: null, kind: 'aa', enemyId: e.id, campName: 'DAĞ UÇAKSAVARI', tier: 2,
+        wx: e.wx, wy: e.wy, radius: 60, ttl: e.ttl + 3, cooldown: 0, inflight: false, impactTimer: 0
+    });
+    showToast('⛰️ DAĞDAN UÇAKSAVAR ATEŞİ! Radarda sarı işaret belirdi. Yalnızca 81 mm havanla (%25 isabet) susturulabilir: haritadaki hedef dairesine dokun.', 'danger');
+}
+
+function throwGrenade(e, b) {
+    const ew = effWave();
+    projectiles.push({
+        wx: e.wx, wy: e.wy, wz: 6, tx: b.wx, ty: b.wy, tz: 8,
+        speed: 88, damage: 14 + ew * 1.4, splash: 0, color: '#a3e635',
+        isEnemyFire: true, targetBunkerId: b.id, grenade: true, lob: true, arcH: 24,
+        d0: Math.hypot(b.wx - e.wx, b.wy - e.wy, 2)
+    });
+    if (!gameState.grenadeWarned) { gameState.grenadeWarned = true; showToast('💣 Sızmacı mevziye el bombası attı! Yaklaşmadan önce vur.', 'danger'); }
+}
+
+function fireStaticEnemy(e, dt) {
+    e.fireCd -= dt;
+    if (e.fireCd > 0) return;
+    const ew = effWave();
+    const alive = bunkers.filter(b => b.hp > 0);
+    if (!alive.length) { e.fireCd = 2; return; }
+    // Kademeli agresiflik çarpanı (her dalgada biraz daha seri ve etkili)
+    const aggr = Math.min(2.2, 1 + ew * 0.06);
+
+    if (e.role === 'cover') {
+        let tb = null, md = 1e9;
+        alive.forEach(b => { const d = Math.hypot(b.wx - e.wx, b.wy - e.wy); if (d < md) { md = d; tb = b; } });
+        e.fireCd = Math.max(1.1, 3.2 / aggr) * (0.8 + Math.random() * 0.35);
+        e.flash = 0.12;
+        projectiles.push({
+            wx: e.wx, wy: e.wy, wz: 6, tx: tb.wx, ty: tb.wy, tz: 10,
+            speed: 440, damage: 1.6 + ew * 0.28, splash: 0, color: '#fca5a5',
+            isEnemyFire: true, targetBunkerId: tb.id
+        });
+        if (Math.random() < 0.4) SoundFX.playGunshot(false);
+    } else {
+        e.burstT = (e.burstT || 0) + dt;
+        const cyc = e.burstT % 7;
+        const burstWindow = Math.min(4.8, 2.8 + ew * 0.12);
+        if (cyc < burstWindow) {
+            const near = alive.slice().sort((a, b) => Math.hypot(a.wx - e.wx, a.wy - e.wy) - Math.hypot(b.wx - e.wx, b.wy - e.wy)).slice(0, 4);
+            const tb = near[Math.floor(Math.random() * near.length)];
+            e.fireCd = Math.max(0.16, 0.28 / Math.sqrt(aggr));
+            e.flash = 0.12;
+            projectiles.push({
+                wx: e.wx, wy: e.wy, wz: e.wz,
+                tx: tb.wx + (Math.random() - 0.5) * 18, ty: tb.wy + (Math.random() - 0.5) * 18, tz: 12,
+                speed: 540, damage: 0.45 + ew * 0.04, splash: 0, color: '#fde047',
+                isEnemyFire: true, targetBunkerId: tb.id, tl: 36
+            });
+            if (Math.random() < 0.25) SoundFX.playGunshot(true);
+        } else {
+            e.fireCd = 0.2;
+        }
+    }
 }
 
 function triggerDaytimeAirRaid() {
