@@ -1014,29 +1014,81 @@ function toggleGarrisonView() {
 function requestAllyFireSupport(allyId) {
     const ally = allyBases.find(a => a.id === allyId);
     if (!ally || ally.supportCooldown > 0) return;
+
+    // Önce seçili veya aktif düşman havan merkezini hedef al
+    const targetHs = mortarHotspots.find(h => h.id === gameState.selectedMortarHotspotId) || mortarHotspots[0] || null;
+    const enemyTargets = enemies.slice(0, 4);
+
+    if (!targetHs && enemyTargets.length === 0) {
+        showToast('⚠️ Aktif düşman havan merkezi veya düşman unsuru yok.', 'warn');
+        return;
+    }
+
     if (gameState.resources < 180) {
         promptSupplySupport('Ortak havan ateş desteği için 180 ₺ üs harcırahı gerekli.');
         return;
     }
+
     gameState.resources -= 180;
     ally.supportCooldown = 50;
 
-    const targets = enemies.slice(0, 4);
-    if (targets.length > 0) {
-        targets.forEach((en, idx) => {
-            incomingShells.push({ tx: en.wx, ty: en.wy, delay: idx * 0.35, flight: 1.4, timer: 0, damage: 0, isAllySupport: true });
-            en.hp -= 85;
+    SoundFX.playMortarFire();
+    explosions.push({ wx: ally.wx, wy: ally.wy, wz: 12, radius: 18, alpha: 0.9 });
+
+    if (targetHs) {
+        const flightDuration = 3.2;
+        const salvoCount = 3;
+        targetHs.inflight = true;
+        targetHs.impactTimer = flightDuration + (salvoCount - 1) * 0.4;
+
+        for (let i = 0; i < salvoCount; i++) {
+            const spreadX = (Math.random() - 0.5) * 24;
+            const spreadY = (Math.random() - 0.5) * 24;
+            outgoingMortarShells.push({
+                hotspotId: targetHs.id,
+                campId: targetHs.campId,
+                sx: ally.wx,
+                sy: ally.wy,
+                tx: targetHs.wx + spreadX,
+                ty: targetHs.wy + spreadY,
+                delay: i * 0.4,
+                flight: flightDuration,
+                timer: 0,
+                isAllySupport: true,
+                isFinalSalvo: i === salvoCount - 1
+            });
+        }
+        addGarrisonMessage(
+            ally.commander,
+            ally.name.replace(' ÜSSÜ', ''),
+            `Kartal Tepe talebi üzerine düşman havan merkezine (#${targetHs.id}) dost havan atışı başlatıldı!`
+        );
+    } else {
+        enemyTargets.forEach((en, idx) => {
+            outgoingMortarShells.push({
+                hotspotId: null,
+                campId: null,
+                sx: ally.wx,
+                sy: ally.wy,
+                tx: en.wx,
+                ty: en.wy,
+                delay: idx * 0.35,
+                flight: 2.0,
+                timer: 0,
+                isAllySupport: true,
+                targetEnemyId: en.id
+            });
         });
-    } else if (camps.length > 0) {
-        const c = camps[0];
-        c.power = Math.max(15, Math.round(c.power * 0.72));
-        explosions.push({ wx: c.wx, wy: c.wy, wz: 8, radius: 48, alpha: 1 });
+        addGarrisonMessage(
+            ally.commander,
+            ally.name.replace(' ÜSSÜ', ''),
+            `Kartal Tepe talebi üzerine yaklaşan düşman unsurlarına havan desteği gönderildi!`
+        );
     }
-    addGarrisonMessage(ally.commander, ally.name.replace(' ÜSSÜ', ''), `Kartal Tepe talebi üzerine bölgeye 81'lik havan ateş desteği gönderildi!`);
+
     updateHUD();
     openAllyBaseSelection(allyId);
 }
-
 function openAllyBaseSelection(allyId) {
     const ally = allyBases.find(a => a.id === allyId);
     if (!ally) return;
@@ -4149,16 +4201,26 @@ function drawEnemiesAndEffects() {
     });
 
     outgoingMortarShells.forEach(s => {
-        const t = Math.min(1, s.timer / s.flight);
+        const delay = s.delay || 0;
+        if (s.timer < delay) return;
+
+        const t = Math.min(1, (s.timer - delay) / s.flight);
         const wx = s.sx + (s.tx - s.sx) * t;
         const wy = s.sy + (s.ty - s.sy) * t;
-        const wz = 14 + Math.sin(t * Math.PI) * 260;
+        const wz = 14 + Math.sin(t * Math.PI) * (s.isAllySupport ? 320 : 260);
         const sp = isoToScreen(wx, wy, wz);
-        ctx.fillStyle = '#fde047';
-        ctx.beginPath(); ctx.arc(sp.x, sp.y, 4.5 * z, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.8)';
+
+        ctx.fillStyle = s.isAllySupport ? '#38bdf8' : '#fde047';
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 4.5 * z, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = s.isAllySupport ? 'rgba(56, 189, 248, 0.85)' : 'rgba(251, 146, 60, 0.8)';
         ctx.lineWidth = 2 * z;
-        ctx.beginPath(); ctx.moveTo(sp.x, sp.y); ctx.lineTo(sp.x - (s.tx - s.sx) * 0.04 * z, sp.y + 12 * z); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(sp.x, sp.y);
+        ctx.lineTo(sp.x - (s.tx - s.sx) * 0.04 * z, sp.y + 12 * z);
+        ctx.stroke();
     });
 
     projectiles.forEach(pr => {
@@ -4633,34 +4695,65 @@ function updateGame(dt) {
         }
     }
 
-    for (let i = outgoingMortarShells.length - 1; i >= 0; i--) {
+   for (let i = outgoingMortarShells.length - 1; i >= 0; i--) {
         const s = outgoingMortarShells[i];
         s.timer += dt;
-        if (s.timer >= s.flight) {
-            const hs = mortarHotspots.find(h => h.id === s.hotspotId);
-            if (hs) hs.inflight = false;
+        const delay = s.delay || 0;
+        if (s.timer < delay) continue;
 
-            const camp = camps.find(c => c.id === s.campId);
+        if (s.timer >= delay + s.flight) {
             explosions.push({ wx: s.tx, wy: s.ty, wz: 8, radius: 52, alpha: 1 });
             explosions.push({ wx: s.tx + 24, wy: s.ty - 16, wz: 8, radius: 34, alpha: 0.9 });
             SoundFX.playExplosion();
 
-            if (camp) {
-                const hit = Math.random() < 0.25;
+            // Düşman unsurlara atılan dost havan desteği
+            if (s.isAllySupport && !s.hotspotId) {
+                enemies.forEach(en => {
+                    if (Math.hypot(en.wx - s.tx, en.wy - s.ty) < 65) en.hp -= 85;
+                });
+                outgoingMortarShells.splice(i, 1);
+                continue;
+            }
+
+            // Çoklu salvoda sadece son mermi isabet sonucunu hesaplasın
+            if (s.isAllySupport && !s.isFinalSalvo) {
+                outgoingMortarShells.splice(i, 1);
+                continue;
+            }
+
+            const hsIdx = mortarHotspots.findIndex(h => h.id === s.hotspotId);
+            const hs = hsIdx >= 0 ? mortarHotspots[hsIdx] : null;
+            if (hs) hs.inflight = false;
+
+            const camp = camps.find(c => c.id === s.campId);
+            if (hs) {
+                const hitChance = s.isAllySupport ? 0.55 : 0.25;
+                const hit = Math.random() < hitChance;
                 if (hit) {
-                    const cName = camp.name;
-                    destroyCamp(camp);
-                    const idx = mortarHotspots.findIndex(h => h.id === s.hotspotId);
-                    if (idx >= 0) mortarHotspots.splice(idx, 1);
-                    if (gameState.selectedMortarHotspotId === s.hotspotId) gameState.selectedMortarHotspotId = null;
-                    showToast(`🎯 TAM İSABET! (%25 Şans) 81 mm havan saldırısı ${cName} kampını imha etti!`, 'supply');
+                    const hsId = hs.id;
+                    const cName = camp ? camp.name : hs.campName;
+                    mortarHotspots.splice(hsIdx, 1);
+                    if (gameState.selectedMortarHotspotId === hsId) {
+                        gameState.selectedMortarHotspotId = null;
+                    }
+                    // Kamp yok edilmez, sadece havan merkezi imha edilir
+                    if (camp) {
+                        camp.power = Math.max(15, Math.round(camp.power * 0.88));
+                    }
+                    showToast(
+                        `🎯 TAM İSABET! ${cName} yanındaki düşman havan merkezi imha edildi. Kampı yok etmek için askeri operasyon başlatın!`,
+                        'supply'
+                    );
                 } else {
-                    camp.power = Math.max(15, Math.round(camp.power * 0.85));
-                    showToast(`💥 81 mm havan mermileri bölgeye düştü ancak terör kampı tamamen imha olmadı. Tekrar deneyin!`, 'warn');
+                    if (camp) {
+                        camp.power = Math.max(15, Math.round(camp.power * 0.92));
+                    }
+                    showToast('💥 Havan mermileri bölgeye düştü ancak düşman havan merkezi imha olmadı. Tekrar deneyin!', 'warn');
                 }
             } else {
-                showToast('💥 81 mm havan mermileri boş bölgeye düştü.', 'info');
+                showToast('💥 Havan mermileri boş bölgeye düştü.', 'info');
             }
+
             outgoingMortarShells.splice(i, 1);
             if (gameState.selectedBuildingId === 'mortar81') openMortar81Selection();
         }
