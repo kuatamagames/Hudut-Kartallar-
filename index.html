@@ -386,28 +386,809 @@
         </div>
     </footer>
 
-    <!-- TUGAY TOPLANMA MERKEZİ -->
-    <div id="brigade-screen" class="hidden fixed inset-0 z-[45] bg-stone-950 flex flex-col font-military text-stone-200" style="padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);background-image:radial-gradient(circle at 50% 0%,rgba(30,58,138,.30),rgba(12,10,9,.97) 70%)">
-        <div class="flex items-center justify-between gap-2 px-3 py-2 border-b border-indigo-700/60 bg-stone-950/90">
-            <div class="min-w-0">
-                <div class="font-stencil text-sm sm:text-base text-indigo-300 truncate">🎖️ TUGAY TOPLANMA MERKEZİ</div>
-                <div class="text-[10px] text-stone-400">Sunucu #TR-HAKKARİ-01 · <span class="text-emerald-400">●</span> <b id="brg-online" class="text-emerald-300">0</b> komutan çevrimiçi</div>
-            </div>
-            <button type="button" onclick="brg.close()" class="shrink-0 px-2.5 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-500 text-xs font-bold cursor-pointer">✕ ÜSSE DÖN</button>
-        </div>
-        <div class="px-2.5 sm:px-4 pt-2 max-w-3xl w-full mx-auto space-y-1.5">
-            <canvas id="brg-map" class="w-full rounded-xl border border-indigo-700/60 bg-stone-900 block" style="height:min(32vh,250px)"></canvas>
-            <div id="brg-ev" class="hidden"></div>
-        </div>
-        <div id="brg-body" class="flex-1 overflow-y-auto p-2.5 sm:p-4 space-y-3 max-w-3xl w-full mx-auto"></div>
-    </div>
+    // =====================================================================
+// TUGAY TOPLANMA MERKEZİ (3 YOLLU HAREKAT + PUSU/MAYIN + F-16 & OBÜS)
+// =====================================================================
+const BRG_COSTS = {
+    launch: 350,    // Ortak Tugay Harekatı İkmali
+    howitzer: 240,  // 155 mm Fırtına Obüs Atış Desteği
+    f16: 420        // F-16 Hava Harekatı Desteği
+};
 
-<script>
-const canvas = document.getElementById('gameCanvas');
-let ctx = canvas.getContext('2d');
-const lightCanvas = document.createElement('canvas');
-const lightCtx = lightCanvas.getContext('2d');
+const BRG_ROUTES = {
+    left: {
+        id: 'left',
+        name: 'Sol Yol · Sarp Kayalık',
+        short: 'Sarp Kayalık',
+        color: '#f59e0b',
+        speed: 0.042,
+        mineDmg: [10, 16],
+        ambushDmg: [14, 22],
+        fixedHazards: [
+            { p: 0.30, type: 'ambush', label: 'Kaya Geçidi Pususu' },
+            { p: 0.68, type: 'mine', label: 'Patika Mayın Hattı' }
+        ],
+        pts: [[0.18, 0.84], [0.12, 0.62], [0.22, 0.42], [0.46, 0.20]]
+    },
+    mid: {
+        id: 'mid',
+        name: 'Orta Yol · Dere Yatağı',
+        short: 'Dere Yatağı',
+        color: '#38bdf8',
+        speed: 0.052,
+        mineDmg: [9, 15],
+        ambushDmg: [11, 18],
+        fixedHazards: [
+            { p: 0.34, type: 'mine', label: 'Dere Geçiş Mayını' },
+            { p: 0.64, type: 'ambush', label: 'Vadi Pususu' }
+        ],
+        pts: [[0.50, 0.86], [0.44, 0.66], [0.56, 0.44], [0.50, 0.20]]
+    },
+    right: {
+        id: 'right',
+        name: 'Sağ Yol · Ormanlık Patika',
+        short: 'Ormanlık Patika',
+        color: '#4ade80',
+        speed: 0.046,
+        mineDmg: [13, 20],
+        ambushDmg: [9, 16],
+        fixedHazards: [
+            { p: 0.28, type: 'mine', label: 'Ağaç Altı Mayın' },
+            { p: 0.66, type: 'ambush', label: 'Orman İçi Pusu' }
+        ],
+        pts: [[0.82, 0.84], [0.88, 0.62], [0.76, 0.42], [0.54, 0.20]]
+    }
+};
 
+const brg = {
+    isOpen: false,
+    phase: 'prep', // 'prep' | 'moving' | 'assault' | 'done'
+    result: null,  // 'win' | 'loss' | null
+    campHp: 100,
+    campMaxHp: 100,
+    howitzerCd: 0,
+    f16Cd: 0,
+    clashTimer: 0,
+    uiTimer: 0,
+    logs: [],
+    fx: [],
+    jet: null,
+    mapCache: null,
+    mapCacheKey: '',
+    selections: {
+        sahin: 'left',
+        kartal: 'mid',
+        kurt: 'right'
+    },
+    teams: [],
+
+    getCommanders() {
+        return [
+            { id: 'sahin', name: 'Bnb. Alparslan', base: 'Şahin Tepe', color: '#38bdf8' },
+            { id: 'kartal', name: gameState.commanderName || 'Kmt. Kartal', base: 'Kartal Tepe (Siz)', color: '#a3e635' },
+            { id: 'kurt', name: 'Yzb. Gökhan', base: 'Kurt Tepe', color: '#c084fc' }
+        ];
+    },
+
+    open() {
+        this.isOpen = true;
+        document.getElementById('brigade-screen').classList.remove('hidden');
+        const el = document.getElementById('brg-online');
+        if (el) el.textContent = 12 + Math.floor(Math.random() * 8);
+        this.render();
+        this.drawMap();
+    },
+
+    close() {
+        this.isOpen = false;
+        document.getElementById('brigade-screen').classList.add('hidden');
+    },
+
+    selectRoute(cmdId, routeId) {
+        if (this.phase === 'moving' || this.phase === 'assault') return;
+        if (!BRG_ROUTES[routeId]) return;
+        this.selections[cmdId] = routeId;
+        this.render();
+        this.drawMap();
+    },
+
+    addLog(msg, color = 'text-amber-200') {
+        this.logs.unshift({ msg, color });
+        if (this.logs.length > 6) this.logs.pop();
+        const box = document.getElementById('brg-ev');
+        if (!box) return;
+        box.classList.remove('hidden');
+        box.innerHTML = this.logs.map(l => `<div class="${l.color}">${l.msg}</div>`).join('');
+    },
+
+    buildRouteHazards(routeId) {
+        const r = BRG_ROUTES[routeId];
+        const list = r.fixedHazards.map(h => ({ ...h, fixed: true, triggered: false }));
+        const randCount = Math.random() < 0.55 ? 2 : 1;
+        for (let i = 0; i < randCount; i++) {
+            const p = Math.min(0.86, Math.max(0.16, 0.22 + i * 0.34 + Math.random() * 0.22));
+            if (list.some(x => Math.abs(x.p - p) < 0.11)) continue;
+            const type = Math.random() < 0.5 ? 'mine' : 'ambush';
+            list.push({
+                p,
+                type,
+                label: type === 'mine' ? 'Gizli Mayın' : 'Ani Pusu',
+                fixed: false,
+                triggered: false
+            });
+        }
+        return list.sort((a, b) => a.p - b.p);
+    },
+
+    pointOnRoute(routeId, t) {
+        const pts = BRG_ROUTES[routeId].pts;
+        const clamped = Math.max(0, Math.min(1, t));
+        const segCount = pts.length - 1;
+        const scaled = clamped * segCount;
+        const idx = Math.min(segCount - 1, Math.floor(scaled));
+        const lt = scaled - idx;
+        const a = pts[idx], b = pts[idx + 1];
+        return { x: a[0] + (b[0] - a[0]) * lt, y: a[1] + (b[1] - a[1]) * lt };
+    },
+
+    launchJointOp() {
+        if (this.phase === 'moving' || this.phase === 'assault') return;
+        if (gameState.resources < BRG_COSTS.launch) {
+            this.close();
+            promptSupplySupport(`Tugay ortak harekat ikmali için ${BRG_COSTS.launch} ₺ üs harcırahı gerekli.`, 'budget');
+            return;
+        }
+        gameState.resources -= BRG_COSTS.launch;
+        this.phase = 'moving';
+        this.result = null;
+        this.campHp = this.campMaxHp;
+        this.howitzerCd = 0;
+        this.f16Cd = 0;
+        this.clashTimer = 0;
+        this.fx = [];
+        this.jet = null;
+        this.logs = [];
+
+        this.teams = this.getCommanders().map(cmd => {
+            const routeId = this.selections[cmd.id] || 'mid';
+            return {
+                ...cmd,
+                routeId,
+                progress: 0,
+                hp: 100,
+                status: 'moving', // 'moving' | 'arrived' | 'down'
+                hazards: this.buildRouteHazards(routeId)
+            };
+        });
+
+        this.addLog('🚀 Tugay harekatı başladı! 3 komutan seçtikleri yollardan Ana Kampa ilerliyor.', 'text-lime-300');
+        showToast('⚔️ Tugay Harekatı başladı! Pusu ve mayınlara dikkat edin.', 'info');
+        SoundFX.playRadioBeep(false);
+        updateHUD();
+        saveProgress();
+        this.render();
+        this.drawMap();
+    },
+
+    resetPrep() {
+        this.phase = 'prep';
+        this.result = null;
+        this.teams = [];
+        this.fx = [];
+        this.jet = null;
+        this.logs = [];
+        const box = document.getElementById('brg-ev');
+        if (box) box.classList.add('hidden');
+        this.render();
+        this.drawMap();
+    },
+
+    anyTeamAtCamp() {
+        return this.teams.some(t => t.status === 'arrived' && t.hp > 0);
+    },
+
+    callHowitzer() {
+        if (!this.anyTeamAtCamp() || this.phase !== 'assault' || this.howitzerCd > 0) return;
+        if (gameState.resources < BRG_COSTS.howitzer) {
+            showToast(`⚠️ 155 mm Obüs desteği için ${BRG_COSTS.howitzer} ₺ gerekli.`, 'warn');
+            return;
+        }
+        gameState.resources -= BRG_COSTS.howitzer;
+        this.howitzerCd = 12;
+        const dmg = 26 + Math.floor(Math.random() * 9);
+        this.campHp = Math.max(0, this.campHp - dmg);
+
+        SoundFX.playMortarFire();
+        setTimeout(() => SoundFX.playExplosion(), 280);
+        for (let i = 0; i < 4; i++) {
+            this.fx.push({
+                x: 0.50 + (Math.random() - 0.5) * 0.08,
+                y: 0.19 + (Math.random() - 0.5) * 0.05,
+                r: 8,
+                color: '#fb923c',
+                alpha: 1
+            });
+        }
+        this.addLog(`💣 155 mm Obüs Atışı! Ana Kampa -${dmg}% hasar verildi.`, 'text-orange-300');
+        showToast(`💣 Obüs desteği Ana Kampı vurdu (-%${dmg})!`, 'supply');
+        this.checkBattleEnd();
+        updateHUD();
+        saveProgress();
+        this.render();
+        this.drawMap();
+    },
+
+    callF16() {
+        if (!this.anyTeamAtCamp() || this.phase !== 'assault' || this.f16Cd > 0) return;
+        if (gameState.resources < BRG_COSTS.f16) {
+            showToast(`⚠️ F-16 Hava Desteği için ${BRG_COSTS.f16} ₺ gerekli.`, 'warn');
+            return;
+        }
+        gameState.resources -= BRG_COSTS.f16;
+        this.f16Cd = 20;
+        const dmg = 48 + Math.floor(Math.random() * 11);
+        this.campHp = Math.max(0, this.campHp - dmg);
+        this.jet = { t: 0 };
+
+        SoundFX.playExplosion();
+        for (let i = 0; i < 6; i++) {
+            this.fx.push({
+                x: 0.50 + (Math.random() - 0.5) * 0.11,
+                y: 0.19 + (Math.random() - 0.5) * 0.06,
+                r: 12,
+                color: '#facc15',
+                alpha: 1
+            });
+        }
+        this.addLog(`✈️ F-16 Hava Harekatı! Ana Kampa ağır bombardıman (-${dmg}% hasar).`, 'text-sky-300');
+        showToast(`✈️ F-16 Ana Kampı bombaladı (-%${dmg})!`, 'supply');
+        this.checkBattleEnd();
+        updateHUD();
+        saveProgress();
+        this.render();
+        this.drawMap();
+    },
+
+    checkBattleEnd() {
+        if (this.phase === 'done' || this.phase === 'prep') return;
+        const alive = this.teams.filter(t => t.hp > 0);
+        if (this.campHp <= 0) {
+            this.phase = 'done';
+            this.result = 'win';
+            const survivalBonus = alive.length * 50;
+            const totalMoney = 820 + survivalBonus;
+            gameState.brigadeWins = (gameState.brigadeWins || 0) + 1;
+            gameState.brigadeKP = (gameState.brigadeKP || 0) + 300;
+            gameState.resources += totalMoney;
+            this.addLog(`🏆 ZAFER! Ana Kamp imha edildi. +${totalMoney} ₺ Harcırah · +300 KP!`, 'text-lime-300 font-bold');
+            showToast(`🏆 TUGAY HAREKATI ZAFERLE BİTTİ! +${totalMoney} ₺ · +300 KP`, 'supply');
+            checkMissions();
+            updateHUD();
+            saveProgress();
+            this.render();
+        } else if (alive.length === 0) {
+            this.phase = 'done';
+            this.result = 'loss';
+            this.addLog('🚨 Tüm timler ağır kayıp verip geri çekildi. Harekat başarısız.', 'text-red-400 font-bold');
+            showToast('⚠️ Tugay harekatında tüm timler çekilmek zorunda kaldı.', 'danger');
+            updateHUD();
+            saveProgress();
+            this.render();
+        }
+    },
+
+    tick(dt) {
+        if (this.howitzerCd > 0) this.howitzerCd = Math.max(0, this.howitzerCd - dt);
+        if (this.f16Cd > 0) this.f16Cd = Math.max(0, this.f16Cd - dt);
+
+        if (this.jet) {
+            this.jet.t += dt * 0.9;
+            if (this.jet.t >= 1) this.jet = null;
+        }
+        for (let i = this.fx.length - 1; i >= 0; i--) {
+            this.fx[i].r += dt * 42;
+            this.fx[i].alpha -= dt * 1.4;
+            if (this.fx[i].alpha <= 0) this.fx.splice(i, 1);
+        }
+
+        if (this.phase === 'moving' || this.phase === 'assault') {
+            this.teams.forEach(team => {
+                if (team.status !== 'moving') return;
+                const route = BRG_ROUTES[team.routeId];
+                team.progress = Math.min(1, team.progress + route.speed * dt);
+
+                team.hazards.forEach(hz => {
+                    if (hz.triggered || team.progress < hz.p || team.hp <= 0) return;
+                    hz.triggered = true;
+                    const range = hz.type === 'mine' ? route.mineDmg : route.ambushDmg;
+                    const dmg = range[0] + Math.floor(Math.random() * (range[1] - range[0] + 1));
+                    team.hp = Math.max(0, team.hp - dmg);
+                    const pt = this.pointOnRoute(team.routeId, hz.p);
+                    this.fx.push({
+                        x: pt.x,
+                        y: pt.y,
+                        r: 7,
+                        color: hz.type === 'mine' ? '#ef4444' : '#f59e0b',
+                        alpha: 1
+                    });
+                    SoundFX.playExplosion();
+                    const icon = hz.type === 'mine' ? '💥' : '⚠️';
+                    const kind = hz.fixed ? 'Sabit' : 'Rastgele';
+                    this.addLog(
+                        `${icon} ${team.name} (${route.short}): ${kind} ${hz.label}! (-%${dmg})`,
+                        hz.type === 'mine' ? 'text-red-300' : 'text-amber-300'
+                    );
+                    if (team.hp <= 0) {
+                        team.status = 'down';
+                        this.addLog(`🛑 ${team.name} timi ağır hasarla geri çekildi!`, 'text-red-400');
+                    }
+                });
+
+                if (team.hp > 0 && team.progress >= 1) {
+                    team.status = 'arrived';
+                    this.phase = 'assault';
+                    this.addLog(
+                        `🎯 ${team.name} Ana Kampa ulaştı! F-16 ve Obüs desteği artık kullanılabilir.`,
+                        'text-emerald-300 font-bold'
+                    );
+                }
+            });
+
+            if (this.phase === 'assault') {
+                this.clashTimer += dt;
+                if (this.clashTimer >= 1.5) {
+                    this.clashTimer = 0;
+                    const strikers = this.teams.filter(t => t.status === 'arrived' && t.hp > 0);
+                    if (strikers.length > 0) {
+                        const campDmg = strikers.length * (2.5 + Math.random() * 2);
+                        this.campHp = Math.max(0, this.campHp - campDmg);
+                        strikers.forEach(t => {
+                            const taken = 3 + Math.random() * 4;
+                            t.hp = Math.max(0, t.hp - taken);
+                            if (t.hp <= 0) {
+                                t.status = 'down';
+                                this.addLog(`🛑 ${t.name} çatışmada geri çekildi!`, 'text-red-400');
+                            }
+                        });
+                        this.fx.push({ x: 0.50 + (Math.random() - 0.5) * 0.05, y: 0.20, r: 6, color: '#f97316', alpha: 0.9 });
+                    }
+                }
+            }
+
+            this.checkBattleEnd();
+            this.uiTimer += dt;
+            if (this.isOpen && this.uiTimer >= 0.25) {
+                this.uiTimer = 0;
+                this.render();
+            }
+        }
+
+        if (this.isOpen) this.drawMap();
+    },
+
+    render() {
+        const body = document.getElementById('brg-body');
+        if (!body) return;
+        const cmds = this.getCommanders();
+        const atCamp = this.anyTeamAtCamp();
+
+        if (this.phase === 'prep') {
+            const cmdCards = cmds.map(c => {
+                const chosen = this.selections[c.id];
+                const routeBtns = ['left', 'mid', 'right'].map(rid => {
+                    const r = BRG_ROUTES[rid];
+                    const active = chosen === rid;
+                    return `
+                        <button type="button" onclick="brg.selectRoute('${c.id}', '${rid}')"
+                            class="px-2 py-1.5 rounded border text-[10px] font-bold cursor-pointer transition ${active ? 'bg-stone-800 text-white' : 'bg-stone-950 text-stone-400 border-stone-800 hover:border-stone-600'}"
+                            style="${active ? `border-color:${r.color};color:${r.color};` : ''}">
+                            ${r.short}
+                        </button>`;
+                }).join('');
+                return `
+                    <div class="bg-stone-950/90 border border-stone-800 rounded-lg p-2.5 space-y-2">
+                        <div class="flex justify-between items-center text-xs">
+                            <span class="font-bold" style="color:${c.color}">🎖️ ${c.name}</span>
+                            <span class="text-[10px] text-stone-400">${c.base}</span>
+                        </div>
+                        <div class="grid grid-cols-3 gap-1">${routeBtns}</div>
+                    </div>`;
+            }).join('');
+
+            body.innerHTML = `
+                <div class="bg-stone-900/90 border border-indigo-600/70 rounded-xl p-3 space-y-2.5">
+                    <div class="flex justify-between items-center">
+                        <span class="font-bold text-indigo-300 text-xs">🗺️ 3 YOLLU TAARRUZ PLANI</span>
+                        <span class="text-[10px] text-emerald-300">Mevcut Harcırah: ${Math.floor(gameState.resources)} ₺</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px]">
+                        <div class="bg-stone-950 border border-amber-600/50 rounded p-2"><b class="text-amber-400">Sol · Sarp Kayalık</b><br><span class="text-stone-400">Yüksek pusu riski, orta mayın</span></div>
+                        <div class="bg-stone-950 border border-sky-600/50 rounded p-2"><b class="text-sky-400">Orta · Dere Yatağı</b><br><span class="text-stone-400">En hızlı hat, dengeli risk</span></div>
+                        <div class="bg-stone-950 border border-emerald-600/50 rounded p-2"><b class="text-emerald-400">Sağ · Ormanlık Patika</b><br><span class="text-stone-400">Yüksek gizli mayın riski</span></div>
+                    </div>
+                    <div class="space-y-2">${cmdCards}</div>
+                    <div class="text-[10px] text-stone-400 bg-stone-950/70 p-2 rounded border border-stone-800">
+                        Ana Kampa ulaşıldığında <b class="text-orange-300">155 mm Obüs (${BRG_COSTS.howitzer} ₺)</b> ve <b class="text-sky-300">F-16 Hava Desteği (${BRG_COSTS.f16} ₺)</b> aktif olur.
+                    </div>
+                    <button type="button" onclick="brg.launchJointOp()" class="w-full py-2.5 rounded-lg bg-red-800 hover:bg-red-700 border border-red-400 font-bold text-xs text-white cursor-pointer">
+                        ⚔️ ORTAK TUGAY HAREKATINI BAŞLAT (${BRG_COSTS.launch} ₺ İkmal)
+                    </button>
+                </div>`;
+            return;
+        }
+
+        const teamRows = this.teams.map(t => {
+            const r = BRG_ROUTES[t.routeId];
+            const pct = Math.round(t.progress * 100);
+            const hpPct = Math.round(t.hp);
+            const hpColor = hpPct > 60 ? 'bg-lime-500' : (hpPct > 30 ? 'bg-amber-400' : 'bg-red-500');
+            const stText = t.status === 'down' ? 'ÇEKİLDİ' : (t.status === 'arrived' ? 'KAMPTA' : `%${pct}`);
+            return `
+                <div class="bg-stone-950/90 border border-stone-800 rounded-lg p-2 space-y-1 text-[11px]">
+                    <div class="flex justify-between items-center">
+                        <span class="font-bold" style="color:${t.color}">${t.name} <span class="text-stone-500">· ${r.short}</span></span>
+                        <span class="font-bold ${t.status === 'down' ? 'text-red-400' : (t.status === 'arrived' ? 'text-emerald-300' : 'text-amber-300')}">${stText} (Can %${hpPct})</span>
+                    </div>
+                    <div class="w-full h-1.5 bg-stone-800 rounded overflow-hidden">
+                        <div class="${hpColor} h-full transition-all" style="width:${hpPct}%"></div>
+                    </div>
+                </div>`;
+        }).join('');
+
+        const campPct = Math.round(this.campHp);
+        const canHowitzer = atCamp && this.phase === 'assault' && this.howitzerCd <= 0 && gameState.resources >= BRG_COSTS.howitzer;
+        const canF16 = atCamp && this.phase === 'assault' && this.f16Cd <= 0 && gameState.resources >= BRG_COSTS.f16;
+
+        const supportPanel = this.phase === 'done'
+            ? `<button type="button" onclick="brg.resetPrep()" class="w-full py-2.5 rounded-lg ${this.result === 'win' ? 'bg-emerald-700 hover:bg-emerald-600 border-emerald-400' : 'bg-amber-700 hover:bg-amber-600 border-amber-400'} border font-bold text-xs text-white cursor-pointer">
+                ${this.result === 'win' ? '🏆 YENİ HAREKAT PLANLA' : '🔄 YENİDEN PLANLA'}
+               </button>`
+            : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button type="button" onclick="brg.callHowitzer()" ${!canHowitzer ? 'disabled' : ''}
+                    class="py-2.5 px-2 rounded-lg border font-bold text-xs text-white cursor-pointer disabled:opacity-45 bg-orange-800 hover:bg-orange-700 border-orange-400">
+                    ${!atCamp ? `💣 OBÜS (Kampa Ulaşınca · ${BRG_COSTS.howitzer} ₺)` : (this.howitzerCd > 0 ? `⏳ OBÜS (${Math.ceil(this.howitzerCd)} sn)` : `💣 155 MM OBÜS DESTEĞİ (${BRG_COSTS.howitzer} ₺)`)}
+                </button>
+                <button type="button" onclick="brg.callF16()" ${!canF16 ? 'disabled' : ''}
+                    class="py-2.5 px-2 rounded-lg border font-bold text-xs text-white cursor-pointer disabled:opacity-45 bg-sky-800 hover:bg-sky-700 border-sky-400">
+                    ${!atCamp ? `✈️ F-16 (Kampa Ulaşınca · ${BRG_COSTS.f16} ₺)` : (this.f16Cd > 0 ? `⏳ F-16 (${Math.ceil(this.f16Cd)} sn)` : `✈️ F-16 HAVA DESTEĞİ (${BRG_COSTS.f16} ₺)`)}
+                </button>
+               </div>`;
+
+        body.innerHTML = `
+            <div class="bg-stone-900/90 border border-red-700/60 rounded-xl p-3 space-y-2.5">
+                <div class="space-y-1">
+                    <div class="flex justify-between text-xs font-bold">
+                        <span class="text-red-400">🎯 ANA TERÖR KAMPI</span>
+                        <span class="text-amber-300">%${campPct} · Harcırah: ${Math.floor(gameState.resources)} ₺</span>
+                    </div>
+                    <div class="w-full h-2.5 bg-stone-800 rounded overflow-hidden border border-stone-700">
+                        <div class="bg-red-600 h-full transition-all" style="width:${campPct}%"></div>
+                    </div>
+                </div>
+                <div class="space-y-1.5">${teamRows}</div>
+                ${supportPanel}
+            </div>`;
+    },
+
+    buildTerrain(w, h) {
+        const key = `${w}x${h}`;
+        if (this.mapCache && this.mapCacheKey === key) return this.mapCache;
+
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const g = c.getContext('2d');
+
+        // Ana oyundaki gibi toprak/kaya zemin geçişi
+        const bg = g.createLinearGradient(0, 0, 0, h);
+        bg.addColorStop(0, '#1e2736');
+        bg.addColorStop(0.28, '#3b332b');
+        bg.addColorStop(0.70, '#4d3f30');
+        bg.addColorStop(1, '#332b22');
+        g.fillStyle = bg;
+        g.fillRect(0, 0, w, h);
+
+        // Hafif toprak doku taneleri
+        const tones = ['#4a3f30', '#9c8b70', '#5e5340', '#2f281f'];
+        for (let i = 0; i < 380; i++) {
+            const x = ((i * 73.1) % w);
+            const y = ((i * 41.7) % h);
+            g.fillStyle = tones[i % 4];
+            g.globalAlpha = 0.09;
+            g.fillRect(x, y, 2, 2);
+        }
+        g.globalAlpha = 1;
+
+        // Küçük, sadece yol çevresini saran katmanlı dağ çizim yardımcısı
+        const drawRidge = (cx, cy, rw, rh, seed, lt) => {
+            const steps = 11;
+            const pts = [];
+            for (let i = 0; i <= steps; i++) {
+                const u = -1 + (2 * i) / steps;
+                const env = Math.max(0, 1 - Math.abs(u));
+                const jag = 0.78 + 0.34 * rnd(seed + i * 3.7);
+                const py = (i === 0 || i === steps) ? cy : cy - Math.pow(env, lt === 1 ? 1.3 : 1.05) * rh * jag;
+                pts.push({ x: cx + u * rw, y: py });
+            }
+            const gr = g.createLinearGradient(0, cy - rh, 0, cy);
+            if (lt === 1) {
+                gr.addColorStop(0, '#9AA7B8'); gr.addColorStop(0.38, '#222936'); gr.addColorStop(1, '#161B24');
+            } else if (lt === 2) {
+                gr.addColorStop(0, '#6E5A4F'); gr.addColorStop(0.55, '#4A3B32'); gr.addColorStop(1, '#2C2623');
+            } else {
+                gr.addColorStop(0, '#7D4E32'); gr.addColorStop(0.68, '#5C3A28'); gr.addColorStop(1, '#4D5233');
+            }
+            g.beginPath();
+            g.moveTo(pts[0].x, cy);
+            pts.forEach(p => g.lineTo(p.x, p.y));
+            g.lineTo(pts[steps].x, cy);
+            g.closePath();
+            g.fillStyle = gr;
+            g.fill();
+
+            g.save();
+            g.clip();
+            for (let i = 0; i < steps; i++) {
+                const a = pts[i], b = pts[i + 1];
+                g.fillStyle = b.y < a.y ? 'rgba(220,228,238,0.16)' : 'rgba(18,22,30,0.34)';
+                g.beginPath();
+                g.moveTo(a.x, a.y); g.lineTo(b.x, b.y);
+                g.lineTo(b.x + (b.x - cx) * 0.25, cy);
+                g.lineTo(a.x + (a.x - cx) * 0.25, cy);
+                g.closePath();
+                g.fill();
+            }
+            if (lt === 1) {
+                g.fillStyle = 'rgba(220,228,238,0.68)';
+                g.fillRect(cx - rw, cy - rh * 1.15, rw * 2, rh * 0.34);
+            }
+            g.restore();
+
+            g.strokeStyle = 'rgba(20,16,12,0.55)';
+            g.lineWidth = 1.1;
+            g.beginPath();
+            pts.forEach((p, i) => i === 0 ? g.moveTo(p.x, p.y) : g.lineTo(p.x, p.y));
+            g.stroke();
+        };
+
+        // Ana kamp arkası ve yan sınır dağları
+        drawRidge(w * 0.22, h * 0.25, w * 0.26, h * 0.22, 11, 1);
+        drawRidge(w * 0.50, h * 0.20, w * 0.30, h * 0.19, 23, 1);
+        drawRidge(w * 0.80, h * 0.26, w * 0.25, h * 0.22, 37, 1);
+
+        // Sol yol çevresi (sarp kayalık sırtlar)
+        drawRidge(w * 0.04, h * 0.56, w * 0.16, h * 0.22, 51, 2);
+        drawRidge(w * 0.03, h * 0.86, w * 0.15, h * 0.20, 67, 3);
+        drawRidge(w * 0.31, h * 0.52, w * 0.11, h * 0.13, 73, 2);
+
+        // Sağ yol çevresi (ormanlık tepe etekleri)
+        drawRidge(w * 0.96, h * 0.56, w * 0.16, h * 0.22, 83, 2);
+        drawRidge(w * 0.97, h * 0.86, w * 0.15, h * 0.20, 91, 3);
+        drawRidge(w * 0.68, h * 0.52, w * 0.11, h * 0.13, 103, 3);
+
+        // Orta yol dere yatağı zemini
+        g.save();
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        g.beginPath();
+        BRG_ROUTES.mid.pts.forEach((p, i) => i === 0 ? g.moveTo(p[0] * w, p[1] * h) : g.lineTo(p[0] * w, p[1] * h));
+        g.strokeStyle = '#47433c'; g.lineWidth = 18; g.stroke();
+        g.strokeStyle = '#1d4ed8'; g.lineWidth = 10; g.stroke();
+        g.restore();
+
+        // Sol ve sağ yolların toprak patika gövdesi
+        ['left', 'right'].forEach(id => {
+            g.save();
+            g.lineCap = 'round';
+            g.lineJoin = 'round';
+            g.beginPath();
+            BRG_ROUTES[id].pts.forEach((p, i) => i === 0 ? g.moveTo(p[0] * w, p[1] * h) : g.lineTo(p[0] * w, p[1] * h));
+            g.strokeStyle = id === 'left' ? '#57534e' : '#3b2e20';
+            g.lineWidth = 12;
+            g.stroke();
+            g.strokeStyle = id === 'left' ? '#78716c' : '#6b5740';
+            g.lineWidth = 6;
+            g.stroke();
+            g.restore();
+        });
+
+        // Sol yol çevresi sarp kaya blokları
+        for (let i = 0; i < 18; i++) {
+            const t = 0.08 + (i / 18) * 0.84;
+            const pt = this.pointOnRoute('left', t);
+            const side = i % 2 === 0 ? -1 : 1;
+            const rx = pt.x * w + side * (12 + (i % 3) * 7);
+            const ry = pt.y * h + ((i * 7) % 9) - 4;
+            const rr = 4 + (i % 3) * 2.2;
+            g.fillStyle = i % 2 === 0 ? '#57534e' : '#44403c';
+            g.beginPath();
+            g.ellipse(rx, ry, rr * 1.35, rr * 0.82, 0.2, 0, Math.PI * 2);
+            g.fill();
+            g.strokeStyle = '#1c1917';
+            g.lineWidth = 0.8;
+            g.stroke();
+        }
+
+        // Sağ yol çevresi çam ağaçları (ormanlık patika)
+        for (let i = 0; i < 22; i++) {
+            const t = 0.06 + (i / 22) * 0.86;
+            const pt = this.pointOnRoute('right', t);
+            const side = i % 2 === 0 ? 1 : -1;
+            const tx = pt.x * w + side * (12 + (i % 4) * 6);
+            const ty = pt.y * h + ((i * 11) % 10) - 5;
+            const sc = 0.72 + (i % 3) * 0.16;
+            g.fillStyle = '#3f2e21';
+            g.fillRect(tx - 1.2 * sc, ty - 4 * sc, 2.4 * sc, 5 * sc);
+            g.fillStyle = i % 3 === 0 ? '#2f4512' : '#365314';
+            g.beginPath();
+            g.moveTo(tx, ty - 16 * sc);
+            g.lineTo(tx - 6.5 * sc, ty - 3 * sc);
+            g.lineTo(tx + 6.5 * sc, ty - 3 * sc);
+            g.closePath();
+            g.fill();
+        }
+
+        // Orta yol dere kenarı ufak taş ve çalılar
+        for (let i = 0; i < 14; i++) {
+            const t = 0.10 + (i / 14) * 0.80;
+            const pt = this.pointOnRoute('mid', t);
+            const side = i % 2 === 0 ? -1 : 1;
+            const rx = pt.x * w + side * (11 + (i % 2) * 5);
+            const ry = pt.y * h;
+            g.fillStyle = i % 3 === 0 ? '#365314' : '#57534e';
+            g.beginPath();
+            g.ellipse(rx, ry, 4.2, 2.6, 0, 0, Math.PI * 2);
+            g.fill();
+        }
+
+        this.mapCache = c;
+        this.mapCacheKey = key;
+        return c;
+    },
+
+    drawMap() {
+        const mc = document.getElementById('brg-map');
+        if (!mc) return;
+        const mctx = mc.getContext('2d');
+        const w = mc.width = mc.clientWidth || 600;
+        const h = mc.height = mc.clientHeight || 250;
+
+        mctx.drawImage(this.buildTerrain(w, h), 0, 0);
+
+        // Dere yatağında canlı akan su köpüğü
+        mctx.save();
+        mctx.setLineDash([7, 16]);
+        mctx.lineDashOffset = -((Date.now() * 0.025) % 23);
+        mctx.strokeStyle = 'rgba(200, 228, 255, 0.55)';
+        mctx.lineWidth = 1.8;
+        mctx.beginPath();
+        BRG_ROUTES.mid.pts.forEach((p, i) => i === 0 ? mctx.moveTo(p[0] * w, p[1] * h) : mctx.lineTo(p[0] * w, p[1] * h));
+        mctx.stroke();
+        mctx.restore();
+
+        // Seçilebilir 3 yol kılavuz çizgisi ve etiketleri
+        Object.values(BRG_ROUTES).forEach(r => {
+            const isSelected = Object.values(this.selections).includes(r.id);
+            mctx.save();
+            mctx.strokeStyle = r.color;
+            mctx.globalAlpha = isSelected ? 0.78 : 0.35;
+            mctx.lineWidth = isSelected ? 2.4 : 1.6;
+            mctx.setLineDash(r.id === 'left' ? [4, 4] : (r.id === 'right' ? [8, 5] : []));
+            mctx.beginPath();
+            r.pts.forEach((p, i) => i === 0 ? mctx.moveTo(p[0] * w, p[1] * h) : mctx.lineTo(p[0] * w, p[1] * h));
+            mctx.stroke();
+            mctx.restore();
+
+            const midPt = this.pointOnRoute(r.id, 0.50);
+            const lx = midPt.x * w, ly = midPt.y * h - 13;
+            mctx.font = 'bold 9.5px "Chakra Petch", sans-serif';
+            mctx.textAlign = 'center';
+            const lbl = r.short.toUpperCase();
+            const tw = mctx.measureText(lbl).width;
+            mctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+            mctx.fillRect(lx - tw / 2 - 4, ly - 9, tw + 8, 12);
+            mctx.fillStyle = r.color;
+            mctx.fillText(lbl, lx, ly);
+        });
+
+        // Sabit ve tetiklenen pusu / mayın işaretleri
+        const sourceHazards = this.teams.length > 0
+            ? this.teams.flatMap(t => t.hazards.map(hz => ({ routeId: t.routeId, hz })))
+            : Object.values(BRG_ROUTES).flatMap(r => r.fixedHazards.map(hz => ({ routeId: r.id, hz: { ...hz, triggered: false } })));
+
+        sourceHazards.forEach(({ routeId, hz }) => {
+            const pt = this.pointOnRoute(routeId, hz.p);
+            const hx = pt.x * w, hy = pt.y * h;
+            mctx.fillStyle = hz.triggered ? 'rgba(71,85,105,0.6)' : (hz.type === 'mine' ? 'rgba(127,29,29,0.9)' : 'rgba(120,53,15,0.9)');
+            mctx.beginPath(); mctx.arc(hx, hy, 6, 0, Math.PI * 2); mctx.fill();
+            mctx.font = 'bold 9px sans-serif';
+            mctx.textAlign = 'center';
+            mctx.fillStyle = hz.triggered ? '#94a3b8' : (hz.type === 'mine' ? '#fca5a5' : '#fde68a');
+            mctx.fillText(hz.triggered ? '✕' : (hz.type === 'mine' ? '●' : '▲'), hx, hy + 3);
+        });
+
+        // Ana Terör Kampı
+        const cx = 0.50 * w, cy = 0.19 * h;
+        const pulse = 0.5 + 0.5 * Math.sin(Date.now() * 0.006);
+        mctx.save();
+        mctx.translate(cx, cy);
+        mctx.scale(1, 0.58);
+        mctx.strokeStyle = this.campHp > 0 ? '#ef4444' : '#64748b';
+        mctx.globalAlpha = 0.45 + pulse * 0.45;
+        mctx.lineWidth = 2.5;
+        mctx.beginPath(); mctx.arc(0, 0, 28, 0, Math.PI * 2); mctx.stroke();
+        mctx.restore();
+
+        for (let k = -1; k <= 1; k++) {
+            const tx = cx + k * 12, ty = cy + (k ? 4 : -3);
+            mctx.fillStyle = this.campHp > 0 ? '#4a5d3b' : '#475569';
+            mctx.beginPath();
+            mctx.moveTo(tx, ty - 11); mctx.lineTo(tx - 8, ty + 3); mctx.lineTo(tx + 8, ty + 3);
+            mctx.closePath();
+            mctx.fill();
+            mctx.strokeStyle = '#1c1917'; mctx.lineWidth = 0.9; mctx.stroke();
+        }
+        mctx.font = 'bold 10px "Chakra Petch", sans-serif';
+        mctx.textAlign = 'center';
+        const campLbl = `⛺ ANA KAMP (%${Math.round(this.campHp)})`;
+        const ctw = mctx.measureText(campLbl).width;
+        mctx.fillStyle = 'rgba(12, 10, 9, 0.85)';
+        mctx.fillRect(cx - ctw / 2 - 5, cy - 28, ctw + 10, 13);
+        mctx.fillStyle = this.campHp > 0 ? '#fca5a5' : '#cbd5e1';
+        mctx.fillText(campLbl, cx, cy - 18);
+
+        // Hareket halindeki timler
+        if (this.teams.length > 0) {
+            this.teams.forEach(t => {
+                if (t.status === 'down') return;
+                const pt = this.pointOnRoute(t.routeId, t.progress);
+                const px = pt.x * w, py = pt.y * h;
+                mctx.fillStyle = 'rgba(0,0,0,0.4)';
+                mctx.beginPath(); mctx.ellipse(px, py + 4, 6.5, 3, 0, 0, Math.PI * 2); mctx.fill();
+                mctx.fillStyle = t.color;
+                mctx.beginPath(); mctx.arc(px, py, 6.5, 0, Math.PI * 2); mctx.fill();
+                mctx.strokeStyle = '#0f172a'; mctx.lineWidth = 1.8; mctx.stroke();
+
+                const tLbl = `${t.name.split(' ')[1] || t.name} %${Math.round(t.hp)}`;
+                mctx.font = 'bold 9px "Chakra Petch", sans-serif';
+                const ttw = mctx.measureText(tLbl).width;
+                mctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+                mctx.fillRect(px - ttw / 2 - 3, py + 8, ttw + 6, 11);
+                mctx.fillStyle = '#f8fafc';
+                mctx.fillText(tLbl, px, py + 16.5);
+            });
+        }
+
+        // Patlama efektleri
+        this.fx.forEach(e => {
+            mctx.save();
+            mctx.globalAlpha = Math.max(0, e.alpha);
+            mctx.fillStyle = e.color;
+            mctx.beginPath(); mctx.arc(e.x * w, e.y * h, e.r, 0, Math.PI * 2); mctx.fill();
+            mctx.restore();
+        });
+
+        // F-16 uçuş animasyonu + gölgesi
+        if (this.jet) {
+            const jx = (0.05 + this.jet.t * 0.90) * w;
+            const jy = (0.28 - this.jet.t * 0.14) * h;
+            mctx.save();
+            mctx.fillStyle = 'rgba(0,0,0,0.3)';
+            mctx.beginPath(); mctx.ellipse(jx + 6, jy + 18, 12, 4, -0.15, 0, Math.PI * 2); mctx.fill();
+            mctx.translate(jx, jy);
+            mctx.rotate(-0.15);
+            mctx.fillStyle = '#e0f2fe';
+            mctx.strokeStyle = '#0f172a';
+            mctx.lineWidth = 1;
+            mctx.beginPath();
+            mctx.moveTo(15, 0); mctx.lineTo(-10, -7); mctx.lineTo(-6, 0); mctx.lineTo(-10, 7);
+            mctx.closePath();
+            mctx.fill(); mctx.stroke();
+            mctx.restore();
+        }
+    }
+};
+            
 // --- ÖNBELLEKLENMİŞ DOLUNAY SPRITE'I (RENDER OPTİMİZASYONU) ---
 const moonSprite = document.createElement('canvas');
 moonSprite.width = 220;
@@ -4852,6 +5633,7 @@ function updateGame(dt) {
     }
 
     updateOps(dt);
+    brg.tick(dt);
     cleanupEntities();
     updateHUD();
 
